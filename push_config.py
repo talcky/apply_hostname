@@ -131,6 +131,41 @@ def push(conn, dev):
     return out, not ERROR_RE.search(out)
 
 
+# Progress bar line: '[#####       ] 37%'. Matched on the '] NN%' part so
+# anything after it on the line does not matter.
+PROGRESS_RE = re.compile(r"\]\s*(\d{1,3})%")
+# Terminal control codes (colour, reverse video, cursor moves) and other
+# non-printing characters some devices put in the save output.
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-_]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def trim_progress(output: str) -> str:
+    """Cut 'copy run start' progress output down to the 1% and 100% lines.
+    NX-OS redraws a progress bar ('[####   ] 37%') many times, often with
+    carriage returns and terminal control codes. Other lines are kept. If
+    there is no 1% line, the first progress line is kept instead, so the
+    start is still shown."""
+    clean = re.sub(r"\x08+", "\n", output.replace("\r", "\n"))  # backspaces
+    clean = ANSI_RE.sub("", clean)
+    clean = re.sub(r"(\]\s*\d{1,3}%)", r"\1\n", clean)  # one bar per line
+    lines = [l.rstrip() for l in clean.split("\n") if l.strip()]
+    progress = [i for i, l in enumerate(lines) if PROGRESS_RE.search(l)]
+    if not progress:
+        return output
+    keep = {i for i in progress
+            if PROGRESS_RE.search(lines[i]).group(1) in ("1", "100")}
+    if not any(PROGRESS_RE.search(lines[i]).group(1) == "1" for i in keep):
+        keep.add(progress[0])
+    out, last = [], None
+    for i, l in enumerate(lines):
+        if i in progress and i not in keep:
+            continue
+        if l != last:                     # drop repeated identical lines
+            out.append(l)
+        last = l
+    return "\n".join(out)
+
+
 # --------------------------------------------------------------------------- #
 # Main
 # --------------------------------------------------------------------------- #
@@ -245,7 +280,7 @@ def main():
             if dev["os"] != "cisco_xr":
                 if ask("  Applied cleanly. Save config (write memory)? "
                        "[Y/n]: ", ("y", "n"), "y") == "y":
-                    save_out = conn.save_config()
+                    save_out = trim_progress(conn.save_config())
                     print(save_out)
                     logw("--- save ---")
                     logw(save_out)
